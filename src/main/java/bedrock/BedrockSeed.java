@@ -38,8 +38,11 @@ public class BedrockSeed implements ClientModInitializer {
         Path z3Path, crackPath;
         try {
             Path tempDir = Files.createTempDirectory("crack");
+            tempDir.toFile().deleteOnExit();
             z3Path = tempDir.resolve(z3LibraryName);
+            z3Path.toFile().deleteOnExit();
             crackPath = tempDir.resolve(libraryName);
+            crackPath.toFile().deleteOnExit();
             Files.copy(modContainer.findPath(z3LibraryName).orElseThrow(), z3Path, StandardCopyOption.REPLACE_EXISTING);
             Files.copy(modContainer.findPath(libraryName).orElseThrow(), crackPath, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {

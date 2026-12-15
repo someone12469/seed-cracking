@@ -11,6 +11,11 @@ base {
 	archivesName = project.archives_base_name
 }
 
+loom.runs.configureEach {
+    jvmArguments.add("-enableassertions")
+    systemProperties.put("fabric.loom.suppressNarratorError", "true")
+}
+
 repositories {
     maven {
         name = 'GoogleMavenCentral'

@@ -31,23 +31,16 @@ public class BedrockSeed implements ClientModInitializer {
     private static final Minecraft minecraft = Minecraft.getInstance();
 
     static {
-        String kissatLibraryName = System.mapLibraryName("kissat");
         String libraryName = System.mapLibraryName("crack");
         ModContainer modContainer = FabricLoader.getInstance().getModContainer(MOD_ID).orElseThrow();
-        Path kissatPath, crackPath;
+        Path crackPath;
         try {
-            Path tempDir = Files.createTempDirectory("crack");
-            tempDir.toFile().deleteOnExit();
-            kissatPath = tempDir.resolve(kissatLibraryName);
-            kissatPath.toFile().deleteOnExit();
-            crackPath = tempDir.resolve(libraryName);
+            crackPath = Files.createTempFile(libraryName, "");
             crackPath.toFile().deleteOnExit();
-            Files.copy(modContainer.findPath(kissatLibraryName).orElseThrow(), kissatPath, StandardCopyOption.REPLACE_EXISTING);
             Files.copy(modContainer.findPath(libraryName).orElseThrow(), crackPath, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
-        System.load(kissatPath.toAbsolutePath().toString());
         System.load(crackPath.toAbsolutePath().toString());
         // verify library is loaded successfully
         //noinspection ResultOfMethodCallIgnored

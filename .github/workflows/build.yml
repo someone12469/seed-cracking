@@ -35,9 +35,8 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         working-directory: src/main/c/kissat
         run: |
-          ./configure --shared --quiet
-          make
-          cp build/libkissat.so ../../resources
+          ./configure --quiet -fPIC
+          make -C build libkissat.a
 
       - name: Build kissat (macos-latest)
         if: matrix.os == 'macos-latest'
@@ -46,11 +45,10 @@ jobs:
           for arch in arm64 x86_64; do
             ./configure --quiet -fPIC CC="clang -arch $arch"
             make -C build libkissat.a
-            clang -arch "$arch" -dynamiclib -o "build/libkissat-$arch.dylib" -Wl,-install_name,@rpath/libkissat.dylib -Wl,-force_load,build/libkissat.a -lm
+            cp build/libkissat.a "libkissat-$arch.a"
             make -C build clean
           done
-          lipo -create -output build/libkissat.dylib build/libkissat-arm64.dylib build/libkissat-x86_64.dylib
-          cp build/libkissat.dylib ../../resources
+          lipo -create -output build/libkissat.a libkissat-arm64.a libkissat-x86_64.a
 
       - name: Set up Cygwin (windows-latest)
         if: matrix.os == 'windows-latest'
@@ -67,8 +65,6 @@ jobs:
           # kissat requires GCC's bitfield layout
           ./configure --quiet -O3 CC="x86_64-w64-mingw32-gcc -mno-ms-bitfields"
           make -C build libkissat.a AR=x86_64-w64-mingw32-ar
-          x86_64-w64-mingw32-gcc -shared -o build/kissat.dll -static-libgcc -Wl,--out-implib,build/libkissat.dll.a -Wl,--whole-archive build/libkissat.a -Wl,--no-whole-archive -lm
-          cp build/kissat.dll ../../resources
 
       - name: Build cracking library (ubuntu-latest)
         if: matrix.os == 'ubuntu-latest'
@@ -77,14 +73,14 @@ jobs:
           g++ -o xsinv_baseline.o xsinv.cpp -std=c++23 -O3 -fopenmp -fPIC -c -DKERNEL_NAME=crackFP_baseline -fvisibility=hidden
           g++ -o xsinv_avx2.o xsinv.cpp -std=c++23 -O3 -fopenmp -fPIC -mavx2 -c -DKERNEL_NAME=crackFP_avx2 -fvisibility=hidden
           g++ -o xsinv_avx512.o xsinv.cpp -std=c++23 -O3 -fopenmp -fPIC -mavx512f -c -DKERNEL_NAME=crackFP_avx512 -fvisibility=hidden
-          g++ -shared -o libcrack.so blocks.cpp java_helper.cpp xsinv_baseline.o xsinv_avx2.o xsinv_avx512.o -std=c++23 -O3 -fopenmp -fPIC -static-libgcc -static-libstdc++ -Ikissat/src -Lkissat/build -Wl,-rpath,'$ORIGIN' -lkissat -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -fvisibility=hidden -Wl,--exclude-libs,ALL
+          g++ -shared -o libcrack.so blocks.cpp java_helper.cpp xsinv_baseline.o xsinv_avx2.o xsinv_avx512.o -std=c++23 -O3 -fopenmp -fPIC -static-libgcc -static-libstdc++ -Ikissat/src kissat/build/libkissat.a -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -fvisibility=hidden -Wl,--exclude-libs,ALL
           cp libcrack.so ../resources
 
       - name: Build cracking library (macos-latest)
         if: matrix.os == 'macos-latest'
         working-directory: src/main/c
         run: |
-          g++-15 -dynamiclib -o libcrack.dylib blocks.cpp xsinv.cpp java_helper.cpp -std=c++23 -O3 -fopenmp -fPIC -arch arm64 -arch x86_64 -static-libgcc -static-libstdc++ -Ikissat/src -Lkissat/build -Wl,-rpath,@loader_path -lkissat -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/darwin" -fvisibility=hidden -Wl,-hidden-lgcc -Wl,-hidden-lstdc++ -DKERNEL_NAME=crackFP_baseline
+          g++-15 -dynamiclib -o libcrack.dylib blocks.cpp xsinv.cpp java_helper.cpp -std=c++23 -O3 -fopenmp -fPIC -arch arm64 -arch x86_64 -static-libgcc -static-libstdc++ -Ikissat/src kissat/build/libkissat.a -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/darwin" -fvisibility=hidden -Wl,-hidden-lgcc -Wl,-hidden-lstdc++ -DKERNEL_NAME=crackFP_baseline
           cp libcrack.dylib ../resources
 
       - name: Build cracking library (windows-latest)
@@ -96,7 +92,7 @@ jobs:
           x86_64-w64-mingw32-g++ -o xsinv_baseline.o xsinv.cpp -std=c++23 -O3 -fopenmp -c -DKERNEL_NAME=crackFP_baseline -fvisibility=hidden
           x86_64-w64-mingw32-g++ -o xsinv_avx2.o xsinv.cpp -std=c++23 -O3 -fopenmp -mavx2 -c -DKERNEL_NAME=crackFP_avx2 -fvisibility=hidden
           x86_64-w64-mingw32-g++ -o xsinv_avx512.o xsinv.cpp -std=c++23 -O3 -fopenmp -mavx512f -c -DKERNEL_NAME=crackFP_avx512 -fvisibility=hidden
-          x86_64-w64-mingw32-g++ -shared -o crack.dll blocks.cpp java_helper.cpp xsinv_baseline.o xsinv_avx2.o xsinv_avx512.o -std=c++23 -O3 -fopenmp -static -lwinpthread -Ikissat/src kissat/build/libkissat.dll.a -I"$java_home/include" -I"$java_home/include/win32" -fvisibility=hidden -Wl,--exclude-libs,ALL
+          x86_64-w64-mingw32-g++ -shared -o crack.dll blocks.cpp java_helper.cpp xsinv_baseline.o xsinv_avx2.o xsinv_avx512.o -std=c++23 -O3 -fopenmp -static -lwinpthread -Ikissat/src kissat/build/libkissat.a -I"$java_home/include" -I"$java_home/include/win32" -fvisibility=hidden -Wl,--exclude-libs,ALL
           cp crack.dll ../resources
 
       - name: Capture shared libraries (ubuntu-latest)
@@ -105,7 +101,6 @@ jobs:
         with:
           name: Shared libraries (ubuntu-latest)
           path: |
-            src/main/resources/libkissat.so
             src/main/resources/libcrack.so
       - name: Capture shared libraries (macos-latest)
         if: matrix.os == 'macos-latest'
@@ -113,7 +108,6 @@ jobs:
         with:
           name: Shared libraries (macos-latest)
           path: |
-            src/main/resources/libkissat.dylib
             src/main/resources/libcrack.dylib
       - name: Capture shared libraries (windows-latest)
         if: matrix.os == 'windows-latest'
@@ -121,7 +115,6 @@ jobs:
         with:
           name: Shared libraries (windows-latest)
           path: |
-            src/main/resources/kissat.dll
             src/main/resources/crack.dll
 
   build:

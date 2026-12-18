@@ -13,6 +13,11 @@ base {
 
 repositories {
     maven {
+        name = 'GoogleMavenCentral'
+        url = 'https://maven-central-eu.storage-download.googleapis.com/maven2/'
+    }
+    mavenCentral()
+    maven {
         name = 'DJtheRedstoner'
         url = 'https://pkgs.dev.azure.com/djtheredstoner/DevAuth/_packaging/public/maven/v1'
     }

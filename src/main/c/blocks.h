@@ -16,6 +16,7 @@ struct block_entry {
     int x, y, z;
     int typ;
 };
+static_assert(sizeof(block_entry) == 16);
 
 #ifdef __cplusplus
 extern "C" {

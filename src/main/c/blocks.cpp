@@ -17,10 +17,11 @@
 #include <set>
 #include <span>
 #include <utility>
-#include <z3++.h>
+extern "C" {
+#include "kissat.h"
+}
 
-static void crackFP(uint64_t nextlong1, uint64_t nextlong2)
-{
+static void crackFP(uint64_t nextlong1, uint64_t nextlong2) {
 #ifdef __x86_64__
 	if(__builtin_cpu_supports("avx512f"))
 		crackFP_avx512(nextlong1, nextlong2);
@@ -137,14 +138,131 @@ static std::vector<std::bitset<128>> solve(std::vector<std::tuple<uint64_t, doub
 }
 
 using point3 = std::tuple<int,int,int>;
-static z3::expr Rnd(z3::expr S0, z3::expr S1)
+
+struct kissat* kissat_ctx;
+int next_var = 1;
+int Zero, One;
+template<std::same_as<int>... T>
+void ADD(T... lits)
 {
-	return (S0 + S1).rotate_left(17) + S0;
+	//(printf("%d%c", lits, lits == 0 ? '\n' : ' '), ...);
+	(kissat_add(kissat_ctx, lits), ...);
 }
-static std::pair<z3::expr, z3::expr> Step(z3::expr S0, z3::expr S1)
+int VAR()
 {
-	auto S12 = S0 ^ S1;
-	return {S0.rotate_left(49) ^ S12 ^ z3::shl(S12, 21), S12.rotate_left(28)};
+	return next_var++;
+}
+std::vector<int> Xor(std::span<const int> x, std::span<const int> y)
+{
+	assert(x.size() == y.size());
+	std::vector<int> z(x.size());
+	for(int i = 0; i < x.size(); i++) {
+		z[i] = VAR();
+		ADD(-x[i], -y[i], -z[i], 0);
+		ADD(-x[i], y[i], z[i], 0);
+		ADD(x[i], -y[i], z[i], 0);
+		ADD(x[i], y[i], -z[i], 0);
+	}
+	return z;
+}
+std::vector<int> And(std::span<const int> x, std::span<const int> y)
+{
+	assert(x.size() == y.size());
+	std::vector<int> z(x.size());
+	for(int i = 0; i < x.size(); i++) {
+		z[i] = VAR();
+		ADD(-x[i], -y[i], z[i], 0);
+		ADD(x[i], -z[i], 0);
+		ADD(y[i], -z[i], 0);
+	}
+	return z;
+}
+void AssertEq(std::vector<int> x, std::vector<int> y)
+{
+	assert(x.size() == y.size());
+	for(int i = 0; i < x.size(); i++) {
+		ADD(x[i], -y[i], 0);
+		ADD(-x[i], y[i], 0);
+	}
+}
+std::vector<int> Const(uint64_t x)
+{
+	std::vector<int> ret(64);
+	for(int i = 0; i < 64; i++) {
+		ret[i] = x >> i & 1 ? One : Zero;
+	}
+	return ret;
+}
+std::vector<int> Unk()
+{
+	std::vector<int> ret(64);
+	for(int i = 0; i < 64; i++) {
+		ret[i] = VAR();
+	}
+	return ret;
+}
+uint64_t Value(std::span<const int> a) {
+	assert(a.size() == 64);
+	uint64_t ret = 0;
+	for(int i = 0; i < 64; i++)
+		ret |= uint64_t(kissat_value(kissat_ctx, a[i]) >= 0) << i;
+	return ret;
+}
+std::vector<int> Rotr(std::span<const int> a, size_t r)
+{
+	assert(a.size() == 64 && r < 64);
+	std::vector<int> ret(64);
+	for(int i = 0; i < 64; i++) {
+		ret[i] = a[(i + r) % 64];
+	}
+	return ret;
+}
+std::vector<int> Rotl(std::span<const int> a, size_t r)
+{
+	return Rotr(a, 64 - r);
+}
+std::vector<int> Shl(std::span<const int> a, size_t r)
+{
+	assert(a.size() == 64 && r < 64);
+	std::vector<int> ret(64, Zero);
+	for(int i = r; i < 64; i++) {
+		ret[i] = a[i - r];
+	}
+	return ret;
+}
+std::vector<int> Shr(std::span<const int> a, size_t r)
+{
+	assert(a.size() == 64 && r < 64);
+	std::vector<int> ret(64, Zero);
+	for(int i = 0; i < 64 - r; i++) {
+		ret[i] = a[i + r];
+	}
+	return ret;
+}
+int Maj(int x, int y, int z)
+{
+	return Xor(And({&x, 1}, {&y, 1}), Xor(And({&x, 1}, {&z, 1}), And({&y, 1}, {&z, 1})))[0];
+}
+std::vector<int> Add(std::span<const int> x, std::span<const int> y)
+{
+	assert(x.size() == y.size());
+	std::vector<int> z(x.size());
+	int c_in = Zero;
+	for(int i = 0; i < x.size(); i++) {
+		z[i] = Xor({&x[i], 1}, Xor({&y[i], 1}, {&c_in, 1}))[0];
+		if(i != x.size() - 1)
+			c_in = Maj(x[i], y[i], c_in);
+	}
+	return z;
+}
+std::vector<int> Rnd(std::span<const int> S0, std::span<const int> S1)
+{
+	return Add(Rotl(Add(S0, S1), 17), S0);
+}
+std::pair<std::vector<int>, std::vector<int>> Step(std::span<const int> S0, std::span<const int> S1)
+{
+	auto S12 = Xor(S0, S1);
+	return {Xor(Xor(Rotl(S0, 49), S12), Shl(S12, 21)), Rotl(S12, 28)};
 }
 
 void bedrockseed$crack(int size, block_entry* entries, int mode)
@@ -216,7 +334,7 @@ void bedrockseed$crack(int size, block_entry* entries, int mode)
 			continue;
 		if(adj_filler == 0 || (adj_ore == 0 && adj_raw == 0)) // if we passed above but not this, we're probably in nearby normal ore / filler
 			continue;
-		// vein confirmed. 
+		// vein confirmed.
 		uint64_t xv = getSeed(x, y, z);
 		auto it = blocks.find({x, y, z});
 		if(mode & 4) { // identify vein vs skipped. 70% is replaced by vein (filler / ore / raw), 30% is left as is
@@ -261,22 +379,26 @@ void bedrockseed$crack(int size, block_entry* entries, int mode)
 	sendUpdate("commands.bedrockcrack.completedBitSearch4", false);
 	auto sol5 = solve(xvs5, 5);
 	sendUpdate("commands.bedrockcrack.completedBitSearch5", false);
+	// encode problem as CNF
 	// I = unknown
 	// S = I ^ BEDROCK, T = I ^ DEEPSLATE, V = I ^ ORE
 	// O0 = forkPositional(S), O1 = forkPositional(T), O2 = forkPositional(V)
 	// O3 = step(O2), O4 = step(O3)
 	// our solutions above leak data from Os
-	z3::context ctx;
-	z3::solver solver(ctx);
-
-	auto I0 = ctx.bv_const("I0", 64);
-	auto I1 = ctx.bv_const("I1", 64);
-	auto S0 = I0 ^ ctx.bv_val("13544455532117611141", 64u);
-	auto S1 = I1 ^ ctx.bv_val("14185350335435586452", 64u);
-	auto T0 = I0 ^ ctx.bv_val("10411719568726253007", 64u);
-	auto T1 = I1 ^ ctx.bv_val("14964796469053385315", 64u);
-	auto V0 = I0 ^ ctx.bv_val("11207227798492025197", 64u);
-	auto V1 = I1 ^ ctx.bv_val("3091299299654006625", 64u);
+	// kissat is smart enough that we don't need to optimize the encoding
+	kissat_ctx = kissat_init();
+	Zero = VAR();
+	One = VAR();
+	ADD(-Zero, 0);
+	ADD(One, 0);
+	auto I0 = Unk();
+	auto I1 = Unk();
+	auto S0 = Xor(I0, Const(13544455532117611141ull));
+	auto S1 = Xor(I1, Const(14185350335435586452ull));
+	auto T0 = Xor(I0, Const(10411719568726253007ull));
+	auto T1 = Xor(I1, Const(14964796469053385315ull));
+	auto V0 = Xor(I0, Const(11207227798492025197ull));
+	auto V1 = Xor(I1, Const(3091299299654006625ull));
 	auto O0 = Rnd(S0, S1);
 	auto[S2, S3] = Step(S0, S1);
 	auto O1 = Rnd(S2, S3);
@@ -289,63 +411,39 @@ void bedrockseed$crack(int size, block_entry* entries, int mode)
 	auto[O6, O7] = Step(O4, O5);
 	auto[O8, O9] = Step(O6, O7);
 
-	auto constrain = [&](std::span<const std::bitset<128>> cons, z3::expr v0, z3::expr v1) {
-		const std::bitset<128>& mask = cons[0];
-		uint64_t mask_low = 0;
-		uint64_t mask_high = 0;
-		for (int i = 0; i < 64; ++i) {
-			if (mask[i]) {
-				mask_low |= (uint64_t(1) << i);
-			}
+	auto constrain = [&](std::span<const std::bitset<128>> cons, std::span<const int> v0, std::span<const int> v1) {
+		std::vector<int> cands(cons.size() - 1);
+		for(int& x : cands) {
+			x = VAR();
+			ADD(x);
 		}
-		for (int i = 64; i < 128; ++i) {
-			if (mask[i]) {
-				mask_high |= (uint64_t(1) << (i - 64));
-			}
-		}
-		z3::expr v0_masked = v0 & ctx.bv_val(mask_low, 64u);
-		z3::expr v1_masked = v1 & ctx.bv_val(mask_high, 64u);
-
-		z3::expr clause = ctx.bool_val(false);
-		for (int i = 0; i < cons.size() - 1; i++) {
+		ADD(0);
+		for(int i = 0; i < cands.size(); i++) {
+			const std::bitset<128>& mask = cons[0];
 			const std::bitset<128>& cur = cons[i + 1];
-			const std::bitset<128> masked = cur & mask;
-
-			uint64_t low = 0;
-			uint64_t high = 0;
-			for (int i = 0; i < 64; ++i) {
-				if (masked[i]) {
-					low |= (uint64_t(1) << i);
-				}
-			}
-			for (int i = 64; i < 128; ++i) {
-				if (masked[i]) {
-					high |= (uint64_t(1) << (i - 64));
-				}
-			}
-
-			clause = clause || (v0_masked == ctx.bv_val(low, 64u) && v1_masked == ctx.bv_val(high, 64u));
+			for(int j = 0; j < 64; j++)
+				if(mask[j]) ADD(-cands[i], v0[j] * (cur[j] ? 1 : -1), 0);
+			for(int j = 0; j < 64; j++)
+				if(mask[64 + j]) ADD(-cands[i], v1[j] * (cur[64 + j] ? 1 : -1), 0);
 		}
-		solver.add(clause);
 	};
 	if(sol1.size()) constrain(sol1, O0, O1);
 	if(sol2.size()) constrain(sol2, O2, O3);
 	if(sol3.size()) constrain(sol3, O4, O5);
 	if(sol4.size()) constrain(sol4, O6, O7);
 	if(sol5.size()) constrain(sol5, O8, O9);
-	sendUpdate("commands.bedrockcrack.startingZ3Search", false);
-	z3::check_result res = solver.check();
-	if (res == z3::unknown) {
-		sendUpdate("commands.bedrockcrack.Z3Failed", false);
+	sendUpdate("commands.bedrockcrack.startingKissatSearch", false);
+	int res = kissat_solve(kissat_ctx);
+	if (res == 0) {
+		sendUpdate("commands.bedrockcrack.kissatFailed", false);
 		return;
 	}
-	if (res == z3::unsat) {
-		sendUpdate("commands.bedrockcrack.Z3Unsat", false);
+	if (res == 20) {
+		sendUpdate("commands.bedrockcrack.kissatUnsat", false);
 		return;
 	}
-	assert(res == z3::sat);
-	z3::model m = solver.get_model();
-	uint64_t i0 = m.eval(I0).get_numeral_uint64(), i1 = m.eval(I1).get_numeral_uint64();
+	assert(res == 10); // satisfiable
+	uint64_t i0 = Value(I0), i1 = Value(I1);
 	sendUpdate("commands.bedrockcrack.crackedRandomStateRandom", false, i0, i1);
 	crackFP(i0, i1);
 }

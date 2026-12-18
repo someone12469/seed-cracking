@@ -31,24 +31,23 @@ public class BedrockSeed implements ClientModInitializer {
     private static final Minecraft minecraft = Minecraft.getInstance();
 
     static {
-        String z3LibraryName = System.mapLibraryName("z3");
-        z3LibraryName = z3LibraryName.startsWith("lib") ? z3LibraryName : "lib" + z3LibraryName;
+        String kissatLibraryName = System.mapLibraryName("kissat");
         String libraryName = System.mapLibraryName("crack");
         ModContainer modContainer = FabricLoader.getInstance().getModContainer(MOD_ID).orElseThrow();
-        Path z3Path, crackPath;
+        Path kissatPath, crackPath;
         try {
             Path tempDir = Files.createTempDirectory("crack");
             tempDir.toFile().deleteOnExit();
-            z3Path = tempDir.resolve(z3LibraryName);
-            z3Path.toFile().deleteOnExit();
+            kissatPath = tempDir.resolve(kissatLibraryName);
+            kissatPath.toFile().deleteOnExit();
             crackPath = tempDir.resolve(libraryName);
             crackPath.toFile().deleteOnExit();
-            Files.copy(modContainer.findPath(z3LibraryName).orElseThrow(), z3Path, StandardCopyOption.REPLACE_EXISTING);
+            Files.copy(modContainer.findPath(kissatLibraryName).orElseThrow(), kissatPath, StandardCopyOption.REPLACE_EXISTING);
             Files.copy(modContainer.findPath(libraryName).orElseThrow(), crackPath, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
-        System.load(z3Path.toAbsolutePath().toString());
+        System.load(kissatPath.toAbsolutePath().toString());
         System.load(crackPath.toAbsolutePath().toString());
         // verify library is loaded successfully
         //noinspection ResultOfMethodCallIgnored

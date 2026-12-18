@@ -2,3 +2,6 @@
 	path = jextract
 	url = https://github.com/xpple/jextract
 	branch = fix-platform-dependent-types
+[submodule "src/main/c/kissat"]
+	path = src/main/c/kissat
+	url = https://github.com/arminbiere/kissat

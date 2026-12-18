@@ -41,10 +41,6 @@ replay_*.log
 
 # Crack
 
-src/main/resources/kissat.dll
-src/main/resources/libkissat.dylib
-src/main/resources/libkissat.so
-
 src/main/resources/crack.dll
 src/main/resources/libcrack.dylib
 src/main/resources/libcrack.so

@@ -32,9 +32,17 @@ repositories {
         url = 'https://maven-central-eu.storage-download.googleapis.com/maven2/'
     }
     mavenCentral()
-    maven {
-        name = 'DJtheRedstoner'
-        url = 'https://pkgs.dev.azure.com/djtheredstoner/DevAuth/_packaging/public/maven/v1'
+
+    exclusiveContent {
+        forRepository {
+            maven {
+                name = 'DJtheRedstoner'
+                url = 'https://pkgs.dev.azure.com/djtheredstoner/DevAuth/_packaging/public/maven/v1'
+            }
+        }
+        filter {
+            includeGroup 'me.djtheredstoner'
+        }
     }
 }
 

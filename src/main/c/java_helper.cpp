@@ -18,12 +18,12 @@ static JNIEnv* getEnv(bool *didAttach) {
         return nullptr;
     }
     if (state == JNI_EDETACHED) {
-        if (g_vm->AttachCurrentThread((void**)&env, NULL) != JNI_OK) {
+        if (g_vm->AttachCurrentThreadAsDaemon((void**)&env, NULL) != JNI_OK) {
             fprintf(stderr, "Could not attach current thread to JVM!\n");
             return nullptr;
         }
         *didAttach = true;
-        return nullptr;
+        return env;
     }
     assert(state == JNI_OK);
     return env;

@@ -35,7 +35,7 @@ public final class BlockDataManager {
 
     private static final Minecraft minecraft = Minecraft.getInstance();
 
-    private static final ExecutorService crackingExecutor = Executors.newSingleThreadExecutor();
+    private static final ExecutorService crackingExecutor = Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon().name("BedrockSeed executor").factory());
 
     private static final Map<Block, Integer> STATES = ImmutableMap.<Block, Integer>builder()
         .put(Blocks.BEDROCK, BedrockNative.BEDROCK())

@@ -11,6 +11,16 @@ base {
 	archivesName = project.archives_base_name
 }
 
+fabricApi {
+    configureTests {
+        modId = "bedrock-seed-test"
+        enableGameTests = false
+        enableClientGameTests = true
+        createSourceSet = true
+        eula = true
+    }
+}
+
 loom.runs.configureEach {
     jvmArguments.add("-enableassertions")
     systemProperties.put("fabric.loom.suppressNarratorError", "true")

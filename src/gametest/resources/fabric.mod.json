@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "bedrock-seed-test",
+  "version": "1.0.0",
+  "name": "bedrock-seed-test",
+  "environment": "*",
+  "entrypoints": {
+    "fabric-client-gametest": [
+      "bedrock.gametest.ClientGameTest"
+    ]
+  }
+}

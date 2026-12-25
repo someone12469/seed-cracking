@@ -10,6 +10,7 @@ on:
       - master
   release:
     types: [published]
+  workflow_dispatch:
 
 jobs:
   compile-cracking-library:
@@ -71,15 +72,20 @@ jobs:
         working-directory: src/main/c
         run: |
           g++ -o xsinv_baseline.o xsinv.cpp -std=c++23 -O3 -fopenmp -fPIC -c -DKERNEL_NAME=crackFP_baseline -fvisibility=hidden
-          g++ -o xsinv_avx2.o xsinv.cpp -std=c++23 -O3 -fopenmp -fPIC -mavx2 -c -DKERNEL_NAME=crackFP_avx2 -fvisibility=hidden
-          g++ -o xsinv_avx512.o xsinv.cpp -std=c++23 -O3 -fopenmp -fPIC -mavx512f -c -DKERNEL_NAME=crackFP_avx512 -fvisibility=hidden
-          g++ -shared -o libcrack.so blocks.cpp java_helper.cpp xsinv_baseline.o xsinv_avx2.o xsinv_avx512.o -std=c++23 -O3 -fopenmp -fPIC -static-libgcc -static-libstdc++ -Ikissat/src kissat/build/libkissat.a -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -fvisibility=hidden -Wl,--exclude-libs,ALL
+          # x86-64 ISA dispatch: AVX2/AVX-512 objects plus the optimized AVX-512 skip kernel.
+          g++ -o xsinv_avx2.o xsinv.cpp -std=c++23 -O3 -fopenmp -fPIC -mavx2 -c -DKERNEL_NAME=crackFP_avx2 -fvisibility=hidden -DBEDROCKSEED_X86_ISA_OBJECTS
+          g++ -o xsinv_avx512.o xsinv.cpp -std=c++23 -O3 -fopenmp -fPIC -mavx512f -c -DKERNEL_NAME=crackFP_avx512 -fvisibility=hidden -DBEDROCKSEED_X86_ISA_OBJECTS
+          g++ -o xsinv_opt.o xsinv_opt.cpp -std=c++23 -O3 -fopenmp -fPIC -mavx512f -c -DA2_LMASK_TABLE -DBEDROCKSEED_X86_ISA_OBJECTS -fvisibility=hidden
+          g++ -shared -o libcrack.so blocks.cpp java_helper.cpp xsinv_baseline.o xsinv_avx2.o xsinv_avx512.o xsinv_opt.o -std=c++23 -O3 -fopenmp -fPIC -DBEDROCKSEED_X86_ISA_OBJECTS -static-libgcc -static-libstdc++ -Ikissat/src kissat/build/libkissat.a -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -fvisibility=hidden -Wl,--exclude-libs,ALL
           cp libcrack.so ../resources
 
       - name: Build cracking library (macos-latest)
         if: matrix.os == 'macos-latest'
         working-directory: src/main/c
         run: |
+          # One universal arm64+x86_64 library, baseline-only. Deliberately do NOT
+          # define BEDROCKSEED_X86_ISA_OBJECTS: blocks.cpp and fast_score.hpp take
+          # their scalar paths, so no AVX objects or optimized-kernel symbols exist.
           g++-15 -dynamiclib -o libcrack.dylib blocks.cpp xsinv.cpp java_helper.cpp -std=c++23 -O3 -fopenmp -fPIC -arch arm64 -arch x86_64 -static-libgcc -static-libstdc++ -Ikissat/src kissat/build/libkissat.a -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/darwin" -fvisibility=hidden -Wl,-hidden-lgcc -Wl,-hidden-lstdc++ -DKERNEL_NAME=crackFP_baseline
           cp libcrack.dylib ../resources
 
@@ -90,9 +96,11 @@ jobs:
         run: |
           java_home="$(cygpath -m "$JAVA_HOME")"
           x86_64-w64-mingw32-g++ -o xsinv_baseline.o xsinv.cpp -std=c++23 -O3 -fopenmp -c -DKERNEL_NAME=crackFP_baseline -fvisibility=hidden
-          x86_64-w64-mingw32-g++ -o xsinv_avx2.o xsinv.cpp -std=c++23 -O3 -fopenmp -mavx2 -c -DKERNEL_NAME=crackFP_avx2 -fvisibility=hidden
-          x86_64-w64-mingw32-g++ -o xsinv_avx512.o xsinv.cpp -std=c++23 -O3 -fopenmp -mavx512f -c -DKERNEL_NAME=crackFP_avx512 -fvisibility=hidden
-          x86_64-w64-mingw32-g++ -shared -o crack.dll blocks.cpp java_helper.cpp xsinv_baseline.o xsinv_avx2.o xsinv_avx512.o -std=c++23 -O3 -fopenmp -static -lwinpthread -Ikissat/src kissat/build/libkissat.a -I"$java_home/include" -I"$java_home/include/win32" -fvisibility=hidden -Wl,--exclude-libs,ALL
+          # x86-64 ISA dispatch: AVX2/AVX-512 objects plus the optimized AVX-512 skip kernel.
+          x86_64-w64-mingw32-g++ -o xsinv_avx2.o xsinv.cpp -std=c++23 -O3 -fopenmp -mavx2 -c -DKERNEL_NAME=crackFP_avx2 -fvisibility=hidden -DBEDROCKSEED_X86_ISA_OBJECTS
+          x86_64-w64-mingw32-g++ -o xsinv_avx512.o xsinv.cpp -std=c++23 -O3 -fopenmp -mavx512f -c -DKERNEL_NAME=crackFP_avx512 -fvisibility=hidden -DBEDROCKSEED_X86_ISA_OBJECTS
+          x86_64-w64-mingw32-g++ -o xsinv_opt.o xsinv_opt.cpp -std=c++23 -O3 -fopenmp -mavx512f -c -DA2_LMASK_TABLE -DBEDROCKSEED_X86_ISA_OBJECTS -fvisibility=hidden
+          x86_64-w64-mingw32-g++ -shared -o crack.dll blocks.cpp java_helper.cpp xsinv_baseline.o xsinv_avx2.o xsinv_avx512.o xsinv_opt.o -std=c++23 -O3 -fopenmp -DBEDROCKSEED_X86_ISA_OBJECTS -static -lwinpthread -Ikissat/src kissat/build/libkissat.a -I"$java_home/include" -I"$java_home/include/win32" -fvisibility=hidden -Wl,--exclude-libs,ALL
           cp crack.dll ../resources
 
       - name: Capture shared library (ubuntu-latest)

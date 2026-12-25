@@ -90,7 +90,16 @@ public final class BlockDataManager {
 
     private static void startCracking() {
         int size = data.size();
+        int scanned = scannedChunks.size();
+        PerfTrace.collectionComplete(scanned, size);
         BedrockSeed.displayMessage(Component.translatable("commands.bedrockcrack.startedCracking", size));
+        PerfTrace.stageStart("startCracking", "start_cracking",
+            "entries", size, "mode", RuntimeConfig.mode(),
+            "kernel_requested", RuntimeConfig.kernel(),
+            "threads", RuntimeConfig.threads());
+
+        boolean success = false;
+        String error = null;
 
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment entries = block_entry.allocateArray(size, arena);
@@ -105,11 +114,50 @@ public final class BlockDataManager {
 
             stopCollecting();
 
-            BedrockNative.bedrockseed$crack(size, entries, 31);
+            int kernelCode = switch (RuntimeConfig.kernel()) {
+                case "baseline" -> 0;
+                case "vm" -> 2;
+                default -> 1;
+            };
+            boolean beamFast = "fast".equals(RuntimeConfig.beam());
+            nativeSetKernel(kernelCode, RuntimeConfig.threads(), RuntimeConfig.earlyStop() ? 1 : 0, beamFast ? 1 : 0);
+            if (kernelCode == 1 && RuntimeConfig.earlyStop()) {
+                PerfTrace.event("early_stop_ignored",
+                    "reason", "static K cover has no early-stop path; running exhaustive scan");
+            }
+            PerfTrace.event("native_call_begin",
+                "kernel_requested", RuntimeConfig.kernel(),
+                "threads", RuntimeConfig.threads(),
+                "early_stop", RuntimeConfig.earlyStop(),
+                "beam", RuntimeConfig.beam(),
+                "mode", RuntimeConfig.mode(),
+                "entries", size);
+
+            BedrockNative.bedrockseed$crack(size, entries, RuntimeConfig.mode());
+            PerfTrace.event("native_call_end");
             BedrockSeed.displayMessage(Component.translatable("commands.bedrockcrack.finishedCracking"));
+            success = PerfTrace.hasWorldSeed();
+            if (!success) {
+                error = "native_returned_without_world_seed";
+            }
         } catch (Throwable t) {
+            error = "exception: " + t;
             BedrockSeed.displayMessage(Component.translatable("commands.bedrockcrack.unknownError"));
             BedrockSeed.LOGGER.error("An unknown error occurred", t);
+            PerfTrace.event("pipeline_error", "error", t.toString());
+        } finally {
+            PerfTrace.stageEnd("startCracking", "start_cracking_end",
+                "success", success, "error", error == null ? "none" : error);
+        }
+
+        boolean fin;
+        if (success) {
+            fin = PerfTrace.finish("success", 0, null);
+        } else {
+            fin = PerfTrace.finish("failed", 3, error);
+        }
+        if (fin) {
+            AutoExit.terminate(success ? 0 : 3);
         }
     }
 
@@ -134,8 +182,10 @@ public final class BlockDataManager {
 
     private static void onChunkScanned(ChunkPos pos) {
         scannedChunks.add(pos.pack());
+        int count = scannedChunks.size();
+        PerfTrace.onChunkScanned(count, TARGET_CHUNKS, data.size());
 
-        if (scannedChunks.size() >= TARGET_CHUNKS) {
+        if (count >= TARGET_CHUNKS) {
             startCracking();
         }
     }
@@ -145,6 +195,15 @@ public final class BlockDataManager {
     }
 
     public record BlockData(BlockPos pos, int typ) {
+    }
+
+    /** JNI hook: copies the selected kernel/scoring configuration into the native side. */
+    public static native void nativeSetKernel(int kernel, int threads, int earlyStop, int beamFast);
+
+    /** JNI callback used by the native pipeline to emit structured perf events. */
+    @SuppressWarnings("unused")
+    public static void nativePerfEvent(String event, long a, long b, long c, long d, long e, long f) {
+        PerfTrace.nativeEvent(event, a, b, c, d, e, f);
     }
 
     // Called through JNI

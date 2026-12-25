@@ -1,6 +1,7 @@
 #include "blocks.h"
 #include "xsinv.h"
 #include "java_helper.h"
+#include "fast_score.hpp"
 #include <array>
 #include <algorithm>
 #include <bitset>
@@ -17,12 +18,60 @@
 #include <set>
 #include <span>
 #include <utility>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 extern "C" {
 #include "kissat.h"
 }
 
+// x86-64 builds that compile and link xsinv_avx2.o, xsinv_avx512.o and
+// xsinv_opt.o define BEDROCKSEED_X86_ISA_OBJECTS. Baseline-only builds
+// (including the macOS universal library and every non-x86 target) leave it
+// undefined: blocks.cpp then references only crackFP_baseline and
+// fast_score.hpp compiles the scalar scorers.
+#if defined(BEDROCKSEED_X86_ISA_OBJECTS)
+#if !(defined(__x86_64__) || defined(_M_X64)) || !(defined(__GNUC__) || defined(__clang__))
+#error "BEDROCKSEED_X86_ISA_OBJECTS requires an x86-64 GCC/Clang target"
+#endif
+#endif
+
+// Runtime configuration passed from Java (BlockDataManager.nativeSetKernel).
+static int g_kernelMode = 1; // 0 = baseline xsinv (upstream), 1 = k-skip-lmask-table, 2 = vm-skip-lmask-table
+static int g_threads = 0;    // <= 0: OpenMP default
+static int g_earlyStop = 0;  // VM kernel only (default off = exhaustive cover)
+static int g_beamFast = 1;   // 1 = class-segmented AVX-512/AVX2 beam scorer
+
+extern "C" JNIEXPORT void JNICALL Java_bedrock_BlockDataManager_nativeSetKernel(
+        JNIEnv*, jclass, jint kernel, jint threads, jint earlyStop, jint beamFast) {
+	g_kernelMode = kernel;
+	g_threads = threads;
+	g_earlyStop = earlyStop;
+	g_beamFast = beamFast;
+}
+
+extern "C" void bedrock_vm_skip_crack(uint64_t out1, uint64_t out2, int threads, int early_stop);
+extern "C" void bedrock_k_skip_crack(uint64_t out1, uint64_t out2, int threads);
+
 static void crackFP(uint64_t nextlong1, uint64_t nextlong2) {
-#ifdef __x86_64__
+#ifdef BEDROCKSEED_X86_ISA_OBJECTS
+	if(g_kernelMode != 0 && __builtin_cpu_supports("avx512f")) {
+		bedrockPerf("kernel_selected", 1, (uint64_t)g_kernelMode, (uint64_t)g_earlyStop,
+		            (uint64_t)g_threads, 0, 0);
+		if(g_kernelMode == 1)
+			bedrock_k_skip_crack(nextlong1, nextlong2, g_threads);
+		else
+			bedrock_vm_skip_crack(nextlong1, nextlong2, g_threads, g_earlyStop);
+		return;
+	}
+#endif
+	bedrockPerf("kernel_selected", 0, (uint64_t)g_kernelMode, (uint64_t)g_earlyStop,
+	            (uint64_t)g_threads, 0, 0);
+#ifdef _OPENMP
+	if(g_threads > 0)
+		omp_set_num_threads(g_threads);
+#endif
+#ifdef BEDROCKSEED_X86_ISA_OBJECTS
 	if(__builtin_cpu_supports("avx512f"))
 		crackFP_avx512(nextlong1, nextlong2);
 	else if(__builtin_cpu_supports("avx2"))
@@ -77,6 +126,18 @@ static std::vector<std::bitset<128>> solve(std::vector<std::tuple<uint64_t, doub
 {
 	if(xvs.size() == 0)
 		return {};
+	// Exact beam scorer: class-segmented AVX-512/AVX2 kernel with scalar
+	// fallback, built once per xvs list. Covers all five modes: modes 1-3 use get<0>
+	// directly; modes 4/5 use the generalized kernel on the pre-transformed (x0,x1).
+	// Scores are bit-identical to the legacy loop.
+	fastscore::Set fset;
+	fastscore::SetG fsetg;
+	if(g_beamFast) {
+		if(mode <= 3) fset = fastscore::build(xvs);
+		else fsetg = fastscore::buildG(xvs, mode == 4 ? 1 : 2);
+	}
+	std::vector<uint64_t> fscore_lo, fscore_hi;
+	std::vector<int64_t> fscore_out;
 	std::vector<beam_entry> cur { {0, 0, 0, 0, 0} };
 	std::vector<beam_entry> next;
 	size_t iters = 0;
@@ -88,6 +149,20 @@ static std::vector<std::bitset<128>> solve(std::vector<std::tuple<uint64_t, doub
 				next.push_back(to);
 			}
 		}
+		if(g_beamFast) {
+			fscore_lo.resize(next.size());
+			fscore_hi.resize(next.size());
+			for(size_t i = 0; i < next.size(); i++) {
+				fscore_lo[i] = next[i].w1 << (64-next[i].nbits) | next[i].w2 << (64-17-next[i].nbits);
+				fscore_hi[i] = next[i].w3 << (64-17-next[i].nbits);
+			}
+			if(mode <= 3)
+				fastscore::score(fset, fscore_lo, fscore_hi, fscore_out);
+			else
+				fastscore::scoreG(fsetg, fscore_lo, fscore_hi, fscore_out, mode == 5 ? 1 : 0);
+			for(size_t i = 0; i < next.size(); i++)
+				next[i].score = fscore_out[i];
+		} else
 #pragma omp parallel for
 		for(beam_entry& to : next) {
 			int64_t score = 0;
@@ -104,7 +179,7 @@ static std::vector<std::bitset<128>> solve(std::vector<std::tuple<uint64_t, doub
 					score += (get<2>(seedlo, seedhi, xv, p) != ret) * (ret ? 50 : 1); // increase weight of rare class
 			to.score = score;
 			//printf("To: %zu %zu %zu %zu %zd\n", to.nbits, to.w1, to.w2, to.w3, to.score);
-		};
+		}
 		std::ranges::stable_sort(next.begin(), next.end(), std::less<>{}, &beam_entry::score); // stability appears to be important
 		size_t keep = 1000;
 		if(next.size() > keep)
@@ -265,9 +340,27 @@ std::pair<std::vector<int>, std::vector<int>> Step(std::span<const int> S0, std:
 	return {Xor(Xor(Rotl(S0, 49), S12), Shl(S12, 21)), Rotl(S12, 28)};
 }
 
+static uint64_t perfBitsToU64(const std::bitset<128>& b, int off) {
+	uint64_t r = 0;
+	for(int i = 0; i < 64; i++)
+		if(b[off + i]) r |= 1ULL << i;
+	return r;
+}
+
+static void perfLogCandidates(int search, const std::vector<std::bitset<128>>& sol) {
+	if(sol.empty()) return;
+	uint64_t masklo = perfBitsToU64(sol[0], 0), maskhi = perfBitsToU64(sol[0], 64);
+	for(size_t i = 1; i < sol.size(); i++) {
+		bedrockPerf("candidate", (uint64_t)search, masklo, maskhi,
+		            perfBitsToU64(sol[i], 0), perfBitsToU64(sol[i], 64),
+		            (uint64_t)(i - 1));
+	}
+}
+
 void bedrockseed$crack(int size, block_entry* entries, int mode)
 {
 	assert(1 <= mode && mode <= 31);
+	bedrockPerf("native_crack_start", (uint64_t)size, (uint64_t)mode, 0, 0, 0, 0);
 	std::map<point3, block_type> blocks;
 	std::vector<std::tuple<uint64_t, double, bool>> xvs1, xvs2, xvs3, xvs4, xvs5;
 	std::set<point3> maybe_veins;
@@ -369,15 +462,31 @@ void bedrockseed$crack(int size, block_entry* entries, int mode)
 			}
 		}
 	}
+	bedrockPerf("xvs_ready", xvs1.size(), xvs2.size(), xvs3.size(), xvs4.size(), xvs5.size(), 0);
+	bedrockPerf("bit_search_start", 1, 0, 0, 0, 0, 0);
 	auto sol1 = solve(xvs1, 1);
+	perfLogCandidates(1, sol1);
+	bedrockPerf("bit_search_end", 1, sol1.empty() ? 0 : (uint64_t)sol1.size() - 1, 0, 0, 0, 0);
 	sendUpdate("commands.bedrockcrack.completedBitSearch1", false);
+	bedrockPerf("bit_search_start", 2, 0, 0, 0, 0, 0);
 	auto sol2 = solve(xvs2, 2);
+	perfLogCandidates(2, sol2);
+	bedrockPerf("bit_search_end", 2, sol2.empty() ? 0 : (uint64_t)sol2.size() - 1, 0, 0, 0, 0);
 	sendUpdate("commands.bedrockcrack.completedBitSearch2", false);
+	bedrockPerf("bit_search_start", 3, 0, 0, 0, 0, 0);
 	auto sol3 = solve(xvs3, 3);
+	perfLogCandidates(3, sol3);
+	bedrockPerf("bit_search_end", 3, sol3.empty() ? 0 : (uint64_t)sol3.size() - 1, 0, 0, 0, 0);
 	sendUpdate("commands.bedrockcrack.completedBitSearch3", false);
+	bedrockPerf("bit_search_start", 4, 0, 0, 0, 0, 0);
 	auto sol4 = solve(xvs4, 4);
+	perfLogCandidates(4, sol4);
+	bedrockPerf("bit_search_end", 4, sol4.empty() ? 0 : (uint64_t)sol4.size() - 1, 0, 0, 0, 0);
 	sendUpdate("commands.bedrockcrack.completedBitSearch4", false);
+	bedrockPerf("bit_search_start", 5, 0, 0, 0, 0, 0);
 	auto sol5 = solve(xvs5, 5);
+	perfLogCandidates(5, sol5);
+	bedrockPerf("bit_search_end", 5, sol5.empty() ? 0 : (uint64_t)sol5.size() - 1, 0, 0, 0, 0);
 	sendUpdate("commands.bedrockcrack.completedBitSearch5", false);
 	// encode problem as CNF
 	// I = unknown
@@ -386,6 +495,7 @@ void bedrockseed$crack(int size, block_entry* entries, int mode)
 	// O3 = step(O2), O4 = step(O3)
 	// our solutions above leak data from Os
 	// kissat is smart enough that we don't need to optimize the encoding
+	bedrockPerf("cnf_build_start", 0, 0, 0, 0, 0, 0);
 	kissat_ctx = kissat_init();
 	Zero = VAR();
 	One = VAR();
@@ -432,18 +542,26 @@ void bedrockseed$crack(int size, block_entry* entries, int mode)
 	if(sol3.size()) constrain(sol3, O4, O5);
 	if(sol4.size()) constrain(sol4, O6, O7);
 	if(sol5.size()) constrain(sol5, O8, O9);
+	bedrockPerf("cnf_build_end", (uint64_t)(next_var - 1), 0, 0, 0, 0, 0);
 	sendUpdate("commands.bedrockcrack.startingKissatSearch", false);
+	bedrockPerf("kissat_start", 0, 0, 0, 0, 0, 0);
 	int res = kissat_solve(kissat_ctx);
+	bedrockPerf("kissat_end", (uint64_t)res, 0, 0, 0, 0, 0);
 	if (res == 0) {
+		bedrockPerf("pipeline_aborted", (uint64_t)res, 0, 0, 0, 0, 0);
 		sendUpdate("commands.bedrockcrack.kissatFailed", false);
 		return;
 	}
 	if (res == 20) {
+		bedrockPerf("pipeline_aborted", (uint64_t)res, 0, 0, 0, 0, 0);
 		sendUpdate("commands.bedrockcrack.kissatUnsat", false);
 		return;
 	}
 	assert(res == 10); // satisfiable
 	uint64_t i0 = Value(I0), i1 = Value(I1);
+	bedrockPerf("sat_model_found", i0, i1, 0, 0, 0, 0);
 	sendUpdate("commands.bedrockcrack.crackedRandomStateRandom", false, i0, i1);
+	bedrockPerf("crackfp_start", i0, i1, 0, 0, 0, 0);
 	crackFP(i0, i1);
+	bedrockPerf("crackfp_end", 0, 0, 0, 0, 0, 0);
 }

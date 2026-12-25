@@ -51,8 +51,11 @@ static void check(uint64_t lo, uint64_t hi, uint64_t guess)
 	// only valid if both match
 	if (testOut1 == nextlong1 && testOut2 == nextlong2) {
 		sendUpdate("commands.bedrockcrack.foundCandidate", true, lo, hi, guess);
+		bedrockPerf("two_output_hit", lo, hi, guess, 0, 0, 0);
 		if(unstafford13(hi) - unstafford13(lo) == 0x9e3779b97f4a7c15) {
-			sendUpdate("commands.bedrockcrack.foundWorldSeed", false, unstafford13(lo) ^ 7640891576956012809);
+			uint64_t seed = unstafford13(lo) ^ 7640891576956012809ull;
+			sendUpdate("commands.bedrockcrack.foundWorldSeed", false, seed);
+			bedrockPerf("world_seed", seed, lo, hi, guess, 0, 0);
 		}
 	}
 }

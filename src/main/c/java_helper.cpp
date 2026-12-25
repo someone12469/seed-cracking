@@ -30,10 +30,10 @@ static JNIEnv* getEnv(bool *didAttach) {
 }
 
 static jclass g_blockDataManagerCls = nullptr;
+static jmethodID g_perfEventMid = nullptr;
 
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     g_vm = vm;
-    fprintf(stderr, "[bedrock-seed] Cached JVM pointer! This is not an error.\n");
 
     bool didAttach = false;
     JNIEnv *env = getEnv(&didAttach);
@@ -47,6 +47,12 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
         return (jint)-1;
     } else {
         g_blockDataManagerCls = (jclass)env->NewGlobalRef(cls);
+        g_perfEventMid = env->GetStaticMethodID(g_blockDataManagerCls, "nativePerfEvent",
+                                                "(Ljava/lang/String;JJJJJJ)V");
+        if (g_perfEventMid == NULL) {
+            fprintf(stderr, "nativePerfEvent method not found!\n");
+            env->ExceptionClear();
+        }
     }
 
     return JNI_VERSION;
@@ -112,3 +118,31 @@ template void sendUpdate<>(const char*, bool);
 template void sendUpdate<uint64_t>(const char*, bool, uint64_t);
 template void sendUpdate<uint64_t, uint64_t>(const char*, bool, uint64_t, uint64_t);
 template void sendUpdate<uint64_t, uint64_t, uint64_t>(const char*, bool, uint64_t, uint64_t, uint64_t);
+
+void bedrockPerf(const char *event, uint64_t a, uint64_t b, uint64_t c,
+                 uint64_t d, uint64_t e, uint64_t f) {
+    if (g_vm == nullptr || g_blockDataManagerCls == nullptr || g_perfEventMid == nullptr) {
+        return;
+    }
+    bool didAttach = false;
+    JNIEnv *env = getEnv(&didAttach);
+    if (env == nullptr) {
+        return;
+    }
+    jstring j_event = env->NewStringUTF(event);
+    if (j_event == nullptr) {
+        env->ExceptionClear();
+        if (didAttach) g_vm->DetachCurrentThread();
+        return;
+    }
+    env->CallStaticVoidMethod(g_blockDataManagerCls, g_perfEventMid, j_event,
+                              (jlong)a, (jlong)b, (jlong)c, (jlong)d, (jlong)e, (jlong)f);
+    if (env->ExceptionCheck()) {
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+    }
+    env->DeleteLocalRef(j_event);
+    if (didAttach) {
+        g_vm->DetachCurrentThread();
+    }
+}

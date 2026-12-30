@@ -1,6 +1,7 @@
 #include "blocks.h"
 #include "xsinv.h"
 #include "java_helper.h"
+#include "beam_score.hpp"
 #include <array>
 #include <algorithm>
 #include <bitset>
@@ -77,6 +78,13 @@ static std::vector<std::bitset<128>> solve(std::vector<std::tuple<uint64_t, doub
 {
 	if(xvs.size() == 0)
 		return {};
+	const beam_score::InstructionSet instruction_set = beam_score::detect_instruction_set();
+	const bool use_beam_scorer = instruction_set != beam_score::InstructionSet::unavailable;
+	beam_score::BeamScorer scorer;
+	if(use_beam_scorer)
+		scorer = beam_score::BeamScorer(xvs, mode);
+	std::vector<uint64_t> candidate_low, candidate_high;
+	std::vector<int64_t> candidate_scores;
 	std::vector<beam_entry> cur { {0, 0, 0, 0, 0} };
 	std::vector<beam_entry> next;
 	size_t iters = 0;
@@ -88,23 +96,35 @@ static std::vector<std::bitset<128>> solve(std::vector<std::tuple<uint64_t, doub
 				next.push_back(to);
 			}
 		}
+		if(use_beam_scorer) {
+			candidate_low.resize(next.size());
+			candidate_high.resize(next.size());
+			for(size_t i = 0; i < next.size(); i++) {
+				candidate_low[i] = next[i].w1 << (64-next[i].nbits) | next[i].w2 << (64-17-next[i].nbits);
+				candidate_high[i] = next[i].w3 << (64-17-next[i].nbits);
+			}
+			scorer.score(candidate_low, candidate_high, candidate_scores);
+			for(size_t i = 0; i < next.size(); i++)
+				next[i].score = candidate_scores[i];
+		} else {
 #pragma omp parallel for
-		for(beam_entry& to : next) {
-			int64_t score = 0;
-			uint64_t seedlo = to.w1 << (64-to.nbits) | to.w2 << (64-17-to.nbits);
-			uint64_t seedhi = to.w3 << (64-17-to.nbits);
-			if(mode <= 3)
-				for(auto[xv,p,ret] : xvs)
-					score += get<0>(seedlo, seedhi, xv, p) != ret;
-			else if(mode == 4)
-				for(auto[xv,p,ret] : xvs)
-					score += get<1>(seedlo, seedhi, xv, p) != ret;
-			else if(mode == 5)
-				for(auto[xv,p,ret] : xvs)
-					score += (get<2>(seedlo, seedhi, xv, p) != ret) * (ret ? 50 : 1); // increase weight of rare class
-			to.score = score;
-			//printf("To: %zu %zu %zu %zu %zd\n", to.nbits, to.w1, to.w2, to.w3, to.score);
-		};
+			for(beam_entry& to : next) {
+				int64_t score = 0;
+				uint64_t seedlo = to.w1 << (64-to.nbits) | to.w2 << (64-17-to.nbits);
+				uint64_t seedhi = to.w3 << (64-17-to.nbits);
+				if(mode <= 3)
+					for(auto[xv,p,ret] : xvs)
+						score += get<0>(seedlo, seedhi, xv, p) != ret;
+				else if(mode == 4)
+					for(auto[xv,p,ret] : xvs)
+						score += get<1>(seedlo, seedhi, xv, p) != ret;
+				else if(mode == 5)
+					for(auto[xv,p,ret] : xvs)
+						score += (get<2>(seedlo, seedhi, xv, p) != ret) * (ret ? 50 : 1); // increase weight of rare class
+				to.score = score;
+				//printf("To: %zu %zu %zu %zu %zd\n", to.nbits, to.w1, to.w2, to.w3, to.score);
+			};
+		}
 		std::ranges::stable_sort(next.begin(), next.end(), std::less<>{}, &beam_entry::score); // stability appears to be important
 		size_t keep = 1000;
 		if(next.size() > keep)
